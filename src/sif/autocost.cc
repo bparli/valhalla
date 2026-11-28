@@ -69,6 +69,23 @@ inline float scenic_multiplier(uint32_t tier, float preference) {
   return 1.0f - preference * (1.0f - kScenicTierFactor[tier]);
 }
 
+// Avoid Cities: cost multipliers indexed by DirectedEdge::density() (0-15, road
+// km per km^2 within 2 km, computed at tile build). Rural highways sit at 1-3,
+// small-town main streets and suburbs at 4-7, metro cores at 10-15, so the
+// table is flat through small towns and climbs into the metros. Tuned against
+// a 28-trip metro corpus plus 76 day drives and 32 long trips (road-sorties
+// AVOID_CITIES_EVAL.md): steeper tables cost curvy/scenic day drives more of
+// their byway mileage for little extra avoidance under length costing, and
+// time costing gets its extra strength from urban_avoidance instead.
+constexpr float kUrbanDensityFactor[] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+                                         1.1f, 1.2f, 1.4f, 1.6f, 1.8f, 2.0f, 2.2f, 2.5f};
+
+// Scale a density's factor by the request's urban_avoidance strength:
+// avoidance=0 gives none (1.0), 1 the factor as written, 2 twice its excess.
+inline float urban_multiplier(uint32_t density, float avoidance) {
+  return 1.0f + avoidance * (kUrbanDensityFactor[density] - 1.0f);
+}
+
 // Turn costs based on side of street driving
 constexpr float kRightSideTurnCosts[] = {kTCStraight,       kTCSlight,  kTCFavorable,
                                          kTCFavorableSharp, kTCReverse, kTCUnfavorableSharp,
@@ -563,6 +580,7 @@ Cost AutoCost::EdgeCost(const baldr::DirectedEdge* edge,
 
    // Disable time factor if we're biasing towards curvy or scenic roads.
   auto cost = (prefer_curvy_roads_ || prefer_scenic_roads_) ? edge->length() * factor : (sec * inv_distance_factor_ + edge->length() * distance_factor_) * factor;
+  const float undiscounted = cost;
 
   if (prefer_scenic_roads_ && edge->scenic_tier()) {
     // Tier-weighted, preference-scaled scenic discount (national/premier beat state).
@@ -573,6 +591,16 @@ Cost AutoCost::EdgeCost(const baldr::DirectedEdge* edge,
       // prefer curvy roads
       cost /= (edge->curvature() * 10);
     }
+
+  if (urban_avoidance_ > 0.0f) {
+    // Avoid Cities: a dense edge pays a surcharge on what it cost *before* the
+    // curvy/scenic discounts. Multiplying the discounted cost instead would let a
+    // curvy city street shrug off a penalty an undiscounted freeway at the same
+    // density pays in full, so Prefer Curvy would trade the freeway out of town
+    // for city streets -- more time in the city, not less. Under time costing
+    // there are no discounts and this is a plain factor.
+    cost += undiscounted * (urban_multiplier(edge->density(), urban_avoidance_) - 1.0f);
+  }
 
   // base cost before the factor is a linear combination of time vs distance, depending on which
   // one the user thinks is more important to them

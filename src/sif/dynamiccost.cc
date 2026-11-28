@@ -123,6 +123,11 @@ constexpr ranged_default_t<uint32_t> kFixedSpeedRange{0, baldr::kDisableFixedSpe
 constexpr float kDefaultScenicPreference = 1.0f;
 constexpr ranged_default_t<float> kScenicPreferenceRange{0.0f, kDefaultScenicPreference, 1.0f};
 
+// Strength of the dense-area penalty (Avoid Cities). Off by default; 1 applies
+// kUrbanDensityFactor as written, larger values scale each factor's excess over 1.
+constexpr float kDefaultUrbanAvoidance = 0.0f;
+constexpr ranged_default_t<float> kUrbanAvoidanceRange{0.0f, kDefaultUrbanAvoidance, 4.0f};
+
 // Default dimension
 constexpr float kDefaultHeight = 1.6f; // Meters (62.9921 inches)
 constexpr float kDefaultWidth = 1.9f;  // Meters (74.8031 inches)
@@ -590,6 +595,9 @@ void ParseBaseCostOptions(const rapidjson::Value& json,
 
   JSON_PBF_RANGED_DEFAULT_V2(co, kScenicPreferenceRange, json, "/scenic_preference",
                              scenic_preference, warnings);
+
+  JSON_PBF_RANGED_DEFAULT_V2(co, kUrbanAvoidanceRange, json, "/urban_avoidance", urban_avoidance,
+                             warnings);
 
   // service_penalty
   JSON_PBF_RANGED_DEFAULT(co, cfg.service_penalty_, json, "/service_penalty", service_penalty,

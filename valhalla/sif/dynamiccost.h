@@ -1404,6 +1404,8 @@ protected:
   // Overall scenic bias strength [0,1]. Defaults to full strength so a bare
   // prefer_scenic_roads request needs no extra parameter.
   float scenic_preference_{1.0f};
+  // Dense-area penalty strength [0,4]; 0 = off (Avoid Cities).
+  float urban_avoidance_{0.0f};
 
   bool exclude_cash_only_tolls_{false};
 
@@ -1515,6 +1517,7 @@ protected:
     prefer_curvy_roads_ = costing_options.prefer_curvy_roads();
     prefer_scenic_roads_ = costing_options.prefer_scenic_roads();
     scenic_preference_ = costing_options.scenic_preference();
+    urban_avoidance_ = costing_options.urban_avoidance();
 
     exclude_unpaved_ = costing_options.exclude_unpaved();
     exclude_bridges_ = costing_options.exclude_bridges();

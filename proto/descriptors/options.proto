@@ -372,6 +372,13 @@ message Costing {
     // Overall strength of the scenic bias, [0,1]. Scales the per-tier discount
     // (0 = no bias even with prefer_scenic_roads, 1 = full bias). Defaults to 1.
     float scenic_preference = 902;
+    // Avoid Cities: strength of the dense-area penalty, [0,4]. 0 (the default) is
+    // off; 1 applies the per-density factors in kUrbanDensityFactor (autocost.cc)
+    // as written, 2 doubles each one's excess over 1, and so on. Time costing
+    // needs about twice the strength curvy/scenic length costing does, because a
+    // bypass there costs real minutes; road-sorties sends 2 and 1 respectively.
+    // Field numbers 903/904 are held by the shelved avoid_stops branch.
+    float urban_avoidance = 905;
   }
 
   oneof has_options {
