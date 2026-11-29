@@ -374,9 +374,11 @@ message Costing {
     float scenic_preference = 902;
     // Avoid Cities: strength of the dense-area penalty, [0,4]. 0 (the default) is
     // off; 1 applies the per-density factors in kUrbanDensityFactor (autocost.cc)
-    // as written, 2 doubles each one's excess over 1, and so on. Time costing
-    // needs about twice the strength curvy/scenic length costing does, because a
-    // bypass there costs real minutes; road-sorties sends 2 and 1 respectively.
+    // as written, 2 doubles each one's excess over 1, and so on. The caller picks
+    // the strength per request, because the right one depends on the costing: a
+    // bypass costs real minutes under time costing, and Prefer Curvy and Prefer
+    // Scenic trade city avoidance against curvy/byway mileage differently.
+    // road-sorties tunes it in app/valhalla_client.py (URBAN_AVOIDANCE*).
     // Field numbers 903/904 are held by the shelved avoid_stops branch.
     float urban_avoidance = 905;
   }
