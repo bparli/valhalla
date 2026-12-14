@@ -327,20 +327,23 @@ void ConstructEdges(const std::string& ways_file,
           }
         }
       } // If this edge has a signal not at a intersection
+      // An edge can have several signs, e.g. one at each end, so add to what is already set.
+      // A stop or yield sign without a direction applies to both.
       else if (way_node.node.traffic_signal()) {
         edge.attributes.traffic_signal = true;
-        edge.attributes.forward_signal = way_node.node.forward_signal();
-        edge.attributes.backward_signal = way_node.node.backward_signal();
+        edge.attributes.forward_signal |= way_node.node.forward_signal();
+        edge.attributes.backward_signal |= way_node.node.backward_signal();
       } else if (way_node.node.stop_sign()) {
         edge.attributes.stop_sign = true;
-        edge.attributes.direction = way_node.node.direction();
-        edge.attributes.forward_stop = way_node.node.forward_stop();
-        edge.attributes.backward_stop = way_node.node.backward_stop();
+        edge.attributes.direction = true;
+        edge.attributes.forward_stop |= way_node.node.forward_stop() || !way_node.node.direction();
+        edge.attributes.backward_stop |= way_node.node.backward_stop() || !way_node.node.direction();
       } else if (way_node.node.yield_sign()) {
         edge.attributes.yield_sign = true;
-        edge.attributes.direction = way_node.node.direction();
-        edge.attributes.forward_yield = way_node.node.forward_yield();
-        edge.attributes.backward_yield = way_node.node.backward_yield();
+        edge.attributes.direction = true;
+        edge.attributes.forward_yield |= way_node.node.forward_yield() || !way_node.node.direction();
+        edge.attributes.backward_yield |=
+            way_node.node.backward_yield() || !way_node.node.direction();
       }
     }
   }

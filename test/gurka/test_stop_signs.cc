@@ -255,3 +255,70 @@ TEST(Standalone, StopSigns) {
     EXPECT_EQ(UT_edge->stop_sign(), false); // no stop sign as we are a oneway road
   }
 }
+
+// A block between two junctions is a single edge, and commonly has a sign at each end: one facing
+// each direction of travel. Each sign must only affect the direction it faces.
+TEST(Standalone, SignsAtBothEndsOfAnEdge) {
+  const std::string ascii_map = R"(
+    A-1------2-B
+    |          |
+    C-3------4-D
+    |          |
+    E-5------6-F
+    |          |
+    G-7--------H
+    |          |
+    I--------8-J
+    |          |
+    K-9------0-L
+  )";
+
+  const gurka::ways ways = {
+      {"A12B", {{"highway", "residential"}}},   {"C34D", {{"highway", "residential"}}},
+      {"E56F", {{"highway", "residential"}}},   {"G7H", {{"highway", "residential"}}},
+      {"I8J", {{"highway", "residential"}}},    {"K90L", {{"highway", "residential"}}},
+      {"ACEGIK", {{"highway", "residential"}}}, {"BDFHJL", {{"highway", "residential"}}},
+  };
+
+  const gurka::nodes nodes = {
+      {"1", {{"highway", "stop"}, {"direction", "backward"}}},
+      {"2", {{"highway", "stop"}, {"direction", "forward"}}},
+      {"3", {{"highway", "give_way"}, {"direction", "backward"}}},
+      {"4", {{"highway", "give_way"}, {"direction", "forward"}}},
+      {"5", {{"highway", "traffic_signals"}, {"traffic_signals:direction", "backward"}}},
+      {"6", {{"highway", "traffic_signals"}, {"traffic_signals:direction", "forward"}}},
+      // controls: a single sign leaves the other direction alone
+      {"7", {{"highway", "stop"}, {"direction", "backward"}}},
+      {"8", {{"highway", "stop"}, {"direction", "forward"}}},
+      // a sign without a direction applies to both, also next to one that has a direction
+      {"9", {{"highway", "give_way"}}},
+      {"0", {{"highway", "stop"}, {"direction", "forward"}}},
+  };
+
+  const auto layout = gurka::detail::map_to_coordinates(ascii_map, 10, {5.1079374, 52.0887174});
+  auto map = gurka::buildtiles(layout, ways, nodes, {}, "test/data/gurka_signs_at_both_ends");
+  GraphReader reader(map.config.get_child("mjolnir"));
+
+  auto edge = [&](const std::string& from, const std::string& to) {
+    return std::get<1>(gurka::findEdgeByNodes(reader, map.nodes, from, to));
+  };
+
+  EXPECT_TRUE(edge("A", "B")->stop_sign());
+  EXPECT_TRUE(edge("B", "A")->stop_sign());
+
+  EXPECT_TRUE(edge("C", "D")->yield_sign());
+  EXPECT_TRUE(edge("D", "C")->yield_sign());
+
+  EXPECT_TRUE(edge("E", "F")->traffic_signal());
+  EXPECT_TRUE(edge("F", "E")->traffic_signal());
+
+  EXPECT_FALSE(edge("G", "H")->stop_sign());
+  EXPECT_TRUE(edge("H", "G")->stop_sign());
+  EXPECT_TRUE(edge("I", "J")->stop_sign());
+  EXPECT_FALSE(edge("J", "I")->stop_sign());
+
+  EXPECT_TRUE(edge("K", "L")->yield_sign());
+  EXPECT_TRUE(edge("L", "K")->yield_sign());
+  EXPECT_TRUE(edge("K", "L")->stop_sign());
+  EXPECT_FALSE(edge("L", "K")->stop_sign());
+}
