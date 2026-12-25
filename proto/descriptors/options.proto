@@ -381,6 +381,10 @@ message Costing {
     // road-sorties tunes it in app/valhalla_client.py (URBAN_AVOIDANCE*).
     // Field numbers 903/904 are held by the shelved avoid_stops branch.
     float urban_avoidance = 905;
+    // The rig is a motorhome / is towing: keep off roads tagged motorhome=no, or trailer=no and
+    // caravan=no. Auto costing only. Both default to false, which ignores those tags.
+    bool motorhome = 906;
+    bool trailer = 907;
   }
 
   oneof has_options {

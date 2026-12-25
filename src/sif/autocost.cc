@@ -374,6 +374,10 @@ public:
   float width_;  // Vehicle width in meters
   float length_; // Vehicle length in meters
   float weight_; // Vehicle weight in metric tons
+
+  // Vehicle is a motorhome, vehicle is towing
+  bool motorhome_;
+  bool trailer_;
 };
 
 // Constructor
@@ -423,6 +427,8 @@ AutoCost::AutoCost(const Costing& costing, uint32_t access_mask)
   width_ = costing_options.width();
   length_ = costing_options.length();
   weight_ = costing_options.weight();
+  motorhome_ = costing_options.motorhome();
+  trailer_ = costing_options.trailer();
 }
 
 // Check if access is allowed on the specified edge.
@@ -492,6 +498,10 @@ bool AutoCost::ModeSpecificAllowed(const baldr::AccessRestriction& restriction) 
       return length_ <= static_cast<float>(restriction.value() * 0.01);
     case AccessType::kMaxWeight:
       return weight_ <= static_cast<float>(restriction.value() * 0.01);
+    case AccessType::kNoMotorhome:
+      return !motorhome_;
+    case AccessType::kNoTrailer:
+      return !trailer_;
     default:
       return true;
   };

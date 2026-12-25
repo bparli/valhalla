@@ -1223,6 +1223,20 @@ struct graph_parser {
       osmdata_.access_restrictions.insert(
           AccessRestrictionsMultiMap::value_type(osmid_, restriction));
     };
+    // Roads closed to motorhomes or to anything towing. Only an outright "no" is a ban.
+    const auto rig_ban = [this](const AccessType type) {
+      if (tag_.second != "no") {
+        return;
+      }
+      OSMAccessRestriction restriction;
+      restriction.set_type(type);
+      restriction.set_modes(kTruckAccess | kAutoAccess | kHOVAccess | kTaxiAccess | kBusAccess);
+      osmdata_.access_restrictions.insert(
+          AccessRestrictionsMultiMap::value_type(osmid_, restriction));
+    };
+    tag_handlers_["motorhome"] = [rig_ban]() { rig_ban(AccessType::kNoMotorhome); };
+    tag_handlers_["trailer"] = [rig_ban]() { rig_ban(AccessType::kNoTrailer); };
+    tag_handlers_["caravan"] = [rig_ban]() { rig_ban(AccessType::kNoTrailer); };
     tag_handlers_["hov_type"] = [this]() {
       // If this tag is set then the way is either HOV-2 or HOV-3.
       // There are no other real-world hov levels.

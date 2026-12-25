@@ -65,6 +65,10 @@ void AccessRestriction::json(rapidjson::writer_wrapper_t& writer) const {
   std::string restriction_type = "unsupported";
   if (static_cast<size_t>(type()) < 10) {
     restriction_type = kTypeToString[static_cast<size_t>(type())];
+  } else if (type() == AccessType::kNoMotorhome) {
+    restriction_type = "no_motorhome";
+  } else if (type() == AccessType::kNoTrailer) {
+    restriction_type = "no_trailer";
   }
 
   writer.start_object();

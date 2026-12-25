@@ -599,6 +599,9 @@ void ParseBaseCostOptions(const rapidjson::Value& json,
   JSON_PBF_RANGED_DEFAULT_V2(co, kUrbanAvoidanceRange, json, "/urban_avoidance", urban_avoidance,
                              warnings);
 
+  JSON_PBF_DEFAULT_V2(co, cfg.motorhome_, json, "/motorhome", motorhome);
+  JSON_PBF_DEFAULT_V2(co, cfg.trailer_, json, "/trailer", trailer);
+
   // service_penalty
   JSON_PBF_RANGED_DEFAULT(co, cfg.service_penalty_, json, "/service_penalty", service_penalty,
                           warnings);

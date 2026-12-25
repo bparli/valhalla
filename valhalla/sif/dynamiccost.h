@@ -1641,6 +1641,8 @@ struct BaseCostingOptionsConfig {
   bool has_excludes_;
   bool prefer_curvy_roads_ = false;
   bool prefer_scenic_roads_ = false;
+  bool motorhome_ = false;
+  bool trailer_ = false;
   float scenic_preference_ = 1.0f;
 
   bool exclude_cash_only_tolls_ = false;

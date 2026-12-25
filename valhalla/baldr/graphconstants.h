@@ -780,6 +780,11 @@ enum class AccessType : uint8_t {
   kTimedDenied = 7,
   kDestinationAllowed = 8,
   kMaxAxles = 9,
+  // road-sorties fork additions: the road is closed to motorhomes (motorhome=no) or to anything
+  // towing (trailer=no, caravan=no). They only bind a request that says it is that kind of rig.
+  // Taken from the top of what OSMAccessRestriction's 4 bit type can hold, to leave 10+ to upstream.
+  kNoMotorhome = 14,
+  kNoTrailer = 15,
 };
 
 constexpr unsigned int kHazmatMask = 1;
