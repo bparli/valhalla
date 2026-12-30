@@ -23,6 +23,15 @@ public:
    */
   static void Build(const boost::property_tree::ptree& config,
                     std::deque<baldr::GraphId> tile_ids = {});
+
+  /**
+   * @brief Flag every shortcut that supersedes a steep edge (DirectedEdge::hides_steep_grade)
+   * and clear the flag on every other shortcut. Needs grades on the regular edges, so it runs
+   * at the end of Build; also runnable alone on a finished tile directory
+   * (valhalla_flag_steep_shortcuts). Reads and rewrites the tile directory, never an extract.
+   * param[in] config Config whose mjolnir.tile_dir holds the tiles.
+   */
+  static void FlagSteepShortcuts(const boost::property_tree::ptree& config);
 };
 
 } // namespace mjolnir

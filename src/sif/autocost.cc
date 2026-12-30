@@ -86,6 +86,33 @@ inline float urban_multiplier(uint32_t density, float avoidance) {
   return 1.0f + avoidance * (kUrbanDensityFactor[density] - 1.0f);
 }
 
+// Avoid Steep Grades: the surcharge per DirectedEdge::weighted_grade() bin, as a multiple
+// of the edge's cost before the curvy/scenic discounts, at grade_avoidance 1. Bin b holds
+// grades of roughly (b - 6) / 0.6 percent: 6 is flat, 9 / 3 is 4.2-5.8 % up / down,
+// 10 / 2 is 5.8-7.5 %, 11 / 1 is 7.5-9.2 %, 12+ / 0 steeper. Tile grades read about 0.7x a
+// road's posted grade (the DEM and the 60 m sampling smooth it), so bin 9 is where posted
+// 6-8 % grades land. Descents cost what climbs do: they are the brake-fade risk.
+//
+// Every charged bin is at least 1: a steep edge then costs at least as much as a flat,
+// plain edge of the same length whatever its scenic tier or curvature (see EdgeCost), which
+// is what lets a steep grade outweigh Prefer Scenic / Prefer Curvy at strength 1. Tuned on
+// 38 mountain and flat trips x 4 profiles (road-sorties GRADE_AVOIDANCE_EVAL.md).
+constexpr float kGradeSurcharge[] = {7.0f, 5.0f, 3.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 1.0f, 3.0f, 5.0f, 7.0f, 7.0f, 7.0f, 7.0f};
+
+// The tile build flags a shortcut when it supersedes an edge in a bin is_steep_grade_bin
+// calls steep, and AllowShortcut refuses only flagged shortcuts. A bin charged here but not
+// flagged would let an unflagged shortcut hide its surcharge, so the two must agree.
+constexpr bool grade_surcharge_matches_steep_bins() {
+  for (uint32_t b = 0; b <= baldr::kMaxGradeFactor; ++b) {
+    if ((kGradeSurcharge[b] > 0.0f) != baldr::is_steep_grade_bin(b))
+      return false;
+  }
+  return true;
+}
+static_assert(grade_surcharge_matches_steep_bins(),
+              "kGradeSurcharge must charge exactly the bins is_steep_grade_bin flags");
+
 // Turn costs based on side of street driving
 constexpr float kRightSideTurnCosts[] = {kTCStraight,       kTCSlight,  kTCFavorable,
                                          kTCFavorableSharp, kTCReverse, kTCUnfavorableSharp,
@@ -157,6 +184,16 @@ public:
    * limits).
    * @return  Returns true if the costing model allows multiple passes.
    */
+  /**
+   * Avoid Steep Grades refuses a shortcut that supersedes a steep edge: the shortcut's own
+   * grade is averaged over its whole shape, so it would carry a fraction of the surcharge
+   * its edges pay. The search walks those edges instead. Unflagged shortcuts (most of
+   * them, and all of them away from hills) are taken as usual.
+   */
+  virtual bool AllowShortcut(const baldr::DirectedEdge* shortcut) const override {
+    return grade_avoidance_ <= 0.0f || !shortcut->hides_steep_grade();
+  }
+
   virtual bool AllowMultiPass() const override {
     return true;
   }
@@ -535,6 +572,9 @@ Cost AutoCost::EdgeCost(const baldr::DirectedEdge* edge,
     if (prefer_scenic_roads_ && edge->scenic_tier()) {
       cost *= scenic_multiplier(edge->scenic_tier(), scenic_preference_);
     }
+    if (grade_avoidance_ > 0.0f) {
+      cost += edge->length() * grade_avoidance_ * kGradeSurcharge[edge->weighted_grade()];
+    }
     return Cost(cost, sec);
   }
 
@@ -610,6 +650,17 @@ Cost AutoCost::EdgeCost(const baldr::DirectedEdge* edge,
     // for city streets -- more time in the city, not less. Under time costing
     // there are no discounts and this is a plain factor.
     cost += undiscounted * (urban_multiplier(edge->density(), urban_avoidance_) - 1.0f);
+  }
+
+  if (grade_avoidance_ > 0.0f) {
+    // Avoid Steep Grades: like Avoid Cities, a surcharge on the cost *before* the curvy and
+    // scenic discounts. A steep edge of length L with scenic factor s then costs L * (s + g)
+    // under length costing, where g = grade_avoidance * kGradeSurcharge: at g >= 1 it costs at
+    // least as much as a flat, plain edge of the same length, whatever its scenic tier or
+    // curvature, so a steep grade outweighs the scenic preference. Multiplying the
+    // discounted cost instead would leave a premier byway (x0.05) needing g = 19 to break
+    // even. Unitless, so it means the same under time costing.
+    cost += undiscounted * grade_avoidance_ * kGradeSurcharge[edge->weighted_grade()];
   }
 
   // base cost before the factor is a linear combination of time vs distance, depending on which

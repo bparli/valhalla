@@ -215,6 +215,18 @@ constexpr uint32_t kMaxStopImpact = 7;
 
 // Maximum grade and curvature factors.
 constexpr uint32_t kMaxGradeFactor = 15;
+
+// DirectedEdge::weighted_grade() reads 6 for flat, about 1.7 % per step. A bin this many
+// steps or more from flat is a steep grade, |grade| >= ~4.2 %: where posted 6 % grades land,
+// since tile grades read about 0.7x the posted figure. Avoid Steep Grades charges these bins
+// only (autocost.cc), and the tile build flags each shortcut that supersedes one
+// (DirectedEdge::hides_steep_grade), because a shortcut's own grade is averaged over its
+// whole shape and would hide it.
+constexpr uint32_t kFlatGradeBin = 6;
+constexpr uint32_t kSteepGradeBinSteps = 3;
+constexpr bool is_steep_grade_bin(const uint32_t bin) {
+  return bin >= kFlatGradeBin + kSteepGradeBinSteps || bin <= kFlatGradeBin - kSteepGradeBinSteps;
+}
 constexpr uint32_t kMaxCurvatureFactor = 15;
 
 // road-sorties fork addition. Curvature above which an edge counts as "curvy".

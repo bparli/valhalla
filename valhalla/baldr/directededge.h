@@ -230,6 +230,24 @@ public:
   }
 
   /**
+   * Shortcuts only: does this shortcut supersede an edge with a steep grade
+   * (is_steep_grade_bin)? A shortcut's own weighted grade is averaged over its whole
+   * shape, so a climb followed by a descent reads flat; Avoid Steep Grades refuses
+   * flagged shortcuts and costs the superseded edges one by one. Set by the elevation
+   * stage of the tile build; false on tiles built without elevation or before the flag.
+   */
+  bool hides_steep_grade() const {
+    return hides_steep_grade_;
+  }
+
+  /**
+   * Sets the steep-grade flag on a shortcut (see hides_steep_grade).
+   */
+  void set_hides_steep_grade(const bool steep) {
+    hides_steep_grade_ = steep;
+  }
+
+  /**
    * Sets the curvature factor (0-16) for the edge.
    * @param  factor  Curvature factor.
    */
@@ -1282,7 +1300,8 @@ protected:
   uint64_t tunnel_ : 1;         // Is this edge part of a tunnel
   uint64_t bridge_ : 1;         // Is this edge part of a bridge?
   uint64_t traffic_signal_ : 1; // Traffic signal at end of the directed edge
-  uint64_t spare1_ : 1;         // Used to be "seasonal", was never used, can be reclaimed
+  uint64_t hides_steep_grade_ : 1; // Shortcut supersedes a steep edge (was the unused
+                                   // "seasonal" bit, so older tiles read false)
   uint64_t deadend_ : 1;        // Leads to a dead-end (no other drivable roads) TODO
   uint64_t bss_connection_ : 1; // Does this lead to(come out from) a bike share station?
   uint64_t stop_sign_ : 1;      // Stop sign at end of the directed edge

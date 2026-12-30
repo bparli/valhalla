@@ -1,0 +1,317 @@
+#include "gurka.h"
+#include "mjolnir/elevationbuilder.h"
+#include "sif/costfactory.h"
+#include "test.h"
+#include "worker.h"
+
+#include <gtest/gtest.h>
+
+using namespace valhalla;
+
+namespace {
+
+// Pass Road runs straight from A to C (8 grid units); Valley Road goes around through D and E
+// (12 units, 50% longer). A map this small has no elevation, so after the build the pass's
+// edges are given a steep weighted grade -- climbing from A to C, descending from C to A --
+// and every other edge stays flat (bin 6).
+//
+// Pass Road is also a premier scenic byway and very curvy, so the same map shows the design
+// decision that matters most: a steep grade outweighs the scenic and curvy preferences.
+const std::string kMap = R"(
+    A-------B-------C
+    |               |
+    |               |
+    D---------------E
+)";
+
+constexpr double kGridSize = 500;
+// weighted_grade bins: 6 is flat; 10 is ~5.8-7.5 % up, 2 the same down; 8 is ~2.5-4.2 % up.
+constexpr uint32_t kSteepUp = 10;
+constexpr uint32_t kSteepDown = 2;
+constexpr uint32_t kGentleUp = 8;
+constexpr uint32_t kGentleDown = 4;
+constexpr uint32_t kVeryCurvy = 15;
+
+const gurka::ways kWays = {
+    {"AB", {{"highway", "primary"}, {"name", "Pass Road"}, {"maxspeed", "60"}}},
+    {"BC", {{"highway", "primary"}, {"name", "Pass Road"}, {"maxspeed", "60"}}},
+    {"ADEC", {{"highway", "primary"}, {"name", "Valley Road"}, {"maxspeed", "60"}}},
+};
+
+gurka::relations make_relations() {
+  auto byway = [](const std::string& way) {
+    return gurka::relation{{{gurka::way_member, way, ""}},
+                           {{"type", "route"},
+                            {"route", "road"},
+                            {"network", "US:Scenic"},
+                            {"scenic_tier", "3"}}};
+  };
+  return {byway("AB"), byway("BC")};
+}
+
+gurka::map steep_map;
+gurka::map gentle_map;
+
+std::vector<std::string> names(const valhalla::Api& result) {
+  std::vector<std::string> out;
+  for (const auto& edge : result.trip().routes(0).legs(0).node()) {
+    if (!edge.has_edge())
+      continue;
+    const auto& name = edge.edge().name(0).value();
+    if (out.empty() || out.back() != name)
+      out.push_back(name);
+  }
+  return out;
+}
+
+valhalla::Api route(const gurka::map& map,
+                    const std::vector<std::string>& waypoints,
+                    const std::unordered_map<std::string, std::string>& options = {}) {
+  return gurka::do_action(valhalla::Options::route, map, waypoints, "auto", options);
+}
+
+const std::vector<std::string> kPass{"Pass Road"};
+const std::vector<std::string> kValley{"Valley Road"};
+
+// Builds the map and sets the pass's grades (up from A to C) and curvature.
+gurka::map build(const std::string& dir, uint32_t up, uint32_t down) {
+  const auto layout = gurka::detail::map_to_coordinates(kMap, kGridSize);
+  auto map = gurka::buildtiles(layout, kWays, {}, make_relations(), dir);
+  auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
+  std::unordered_map<uint64_t, uint32_t> grade;
+  for (const auto& [from, to, bin] : std::vector<std::tuple<std::string, std::string, uint32_t>>{
+           {"A", "B", up}, {"B", "C", up}, {"C", "B", down}, {"B", "A", down}}) {
+    grade[std::get<0>(gurka::findEdgeByNodes(*reader, layout, from, to)).value] = bin;
+  }
+  test::customize_edges(map.config, [&](const baldr::GraphId& id, baldr::DirectedEdge& e) {
+    auto it = grade.find(id.value);
+    e.set_weighted_grade(it == grade.end() ? 6 : it->second);
+    if (it != grade.end())
+      e.set_curvature(kVeryCurvy);
+  });
+  return map;
+}
+
+} // namespace
+
+class AvoidSteepGrades : public ::testing::Test {
+protected:
+  static void SetUpTestSuite() {
+    steep_map = build("test/data/gurka_avoid_steep_grades", kSteepUp, kSteepDown);
+    gentle_map = build("test/data/gurka_avoid_steep_grades_gentle", kGentleUp, kGentleDown);
+  }
+};
+
+// The fixture has to hold, or every routing assertion below passes or fails for the wrong
+// reason: the pass climbs one way and descends the other, the valley is flat.
+TEST_F(AvoidSteepGrades, FixtureGradesAreDirectional) {
+  auto reader = test::make_clean_graphreader(steep_map.config.get_child("mjolnir"));
+  const auto up = std::get<1>(gurka::findEdgeByNodes(*reader, steep_map.nodes, "A", "B"));
+  const auto down = std::get<1>(gurka::findEdgeByNodes(*reader, steep_map.nodes, "B", "A"));
+  const auto valley = std::get<1>(gurka::findEdge(*reader, steep_map.nodes, "Valley Road", "C"));
+  ASSERT_NE(up, nullptr);
+  ASSERT_NE(down, nullptr);
+  ASSERT_NE(valley, nullptr);
+  EXPECT_EQ(up->weighted_grade(), kSteepUp);
+  EXPECT_EQ(down->weighted_grade(), kSteepDown);
+  EXPECT_EQ(valley->weighted_grade(), 6u);
+  EXPECT_EQ(up->scenic_tier(), 3u);
+  EXPECT_EQ(valley->scenic_tier(), 0u);
+}
+
+TEST_F(AvoidSteepGrades, OffTakesThePass) {
+  EXPECT_EQ(names(route(steep_map, {"A", "C"})), kPass);
+  EXPECT_EQ(names(route(steep_map, {"C", "A"})), kPass);
+}
+
+TEST_F(AvoidSteepGrades, ZeroStrengthIsOff) {
+  const auto off = route(steep_map, {"A", "C"});
+  const auto zero = route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", "0"}});
+  EXPECT_EQ(names(zero), names(off));
+  EXPECT_EQ(zero.directions().routes(0).legs(0).shape(),
+            off.directions().routes(0).legs(0).shape());
+}
+
+// A climb and a descent are both avoided: the descent is the brake-fade risk for a heavy rig.
+TEST_F(AvoidSteepGrades, AvoidsTheClimbAndTheDescent) {
+  const std::unordered_map<std::string, std::string> on{
+      {"/costing_options/auto/grade_avoidance", "1"}};
+  EXPECT_EQ(names(route(steep_map, {"A", "C"}, on)), kValley);
+  EXPECT_EQ(names(route(steep_map, {"C", "A"}, on)), kValley);
+}
+
+// Strength scales the surcharge: a token amount does not justify a 50% longer drive.
+TEST_F(AvoidSteepGrades, WeakStrengthKeepsTheShortRoute) {
+  EXPECT_EQ(names(route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", "0.1"}})),
+            kPass);
+}
+
+// Grades an ordinary car or rig climbs without thinking about it cost nothing.
+TEST_F(AvoidSteepGrades, GentleGradesAreFree) {
+  const std::unordered_map<std::string, std::string> on{
+      {"/costing_options/auto/grade_avoidance", "1"}};
+  EXPECT_EQ(names(route(gentle_map, {"A", "C"}, on)), kPass);
+  EXPECT_EQ(names(route(gentle_map, {"C", "A"}, on)), kPass);
+}
+
+// The time the route reports is real driving time; the surcharge only steers.
+TEST_F(AvoidSteepGrades, ReportedTimeIsUnpenalized) {
+  const auto valley_only = route(steep_map, {"A", "D", "E", "C"});
+  const auto avoided = route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", "1"}});
+  double valley_time = 0;
+  for (const auto& leg : valley_only.directions().routes(0).legs())
+    valley_time += leg.summary().time();
+  EXPECT_NEAR(avoided.directions().routes(0).legs(0).summary().time(), valley_time, 1.0);
+}
+
+// Like every ranged costing option, a value outside [0,4] falls back to the default (off)
+// with a warning rather than being clamped or rejected.
+TEST_F(AvoidSteepGrades, OutOfRangeStrengthFallsBackToOff) {
+  for (const auto* value : {"50", "-1"}) {
+    const auto result = route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", value}});
+    EXPECT_EQ(names(result), kPass) << value;
+    EXPECT_GT(result.info().warnings_size(), 0) << value;
+  }
+}
+
+// The design decision that matters most. Pass Road is a premier byway (scenic cost x0.05)
+// and very curvy (cost / 150), so Prefer Scenic and Prefer Curvy both take it by a wide
+// margin. The grade surcharge is charged on the edge's cost *before* those discounts, so at
+// strength 1 the steep pass costs more than the flat valley road under either preference.
+// Charged on the discounted cost it would be worth 5% (scenic) or under 1% (curvy) of that,
+// and the route would stay on the pass.
+TEST_F(AvoidSteepGrades, SteepGradesOutweighScenicAndCurvy) {
+  for (const auto* pref : {"/costing_options/auto/prefer_scenic_roads",
+                           "/costing_options/auto/prefer_curvy_roads"}) {
+    EXPECT_EQ(names(route(steep_map, {"A", "C"}, {{pref, "1"}})), kPass) << pref;
+    EXPECT_EQ(names(route(steep_map, {"A", "C"},
+                          {{pref, "1"}, {"/costing_options/auto/grade_avoidance", "1"}})),
+              kValley)
+        << pref;
+    EXPECT_EQ(names(route(steep_map, {"C", "A"},
+                          {{pref, "1"}, {"/costing_options/auto/grade_avoidance", "1"}})),
+              kValley)
+        << pref;
+  }
+}
+
+// Under scenic costing the flat byway keeps its full discount, so grade avoidance does not
+// push a route off a scenic road that isn't steep: the gentle pass stays the choice.
+TEST_F(AvoidSteepGrades, FlatScenicRoadKeepsItsDiscount) {
+  EXPECT_EQ(names(route(gentle_map, {"A", "C"},
+                        {{"/costing_options/auto/prefer_scenic_roads", "1"},
+                         {"/costing_options/auto/grade_avoidance", "1"}})),
+            kPass);
+}
+
+// --- The shortcut flag -----------------------------------------------------------------------
+//
+// A shortcut's own grade is averaged over its whole shape, so a climb inside it -- or a climb
+// and the descent after it -- can read flat. The tile build flags every shortcut that
+// supersedes a steep edge, and the costing refuses flagged shortcuts while the option is on,
+// so the search walks the superseded edges and each pays its own surcharge.
+
+namespace {
+
+// One road, three ways, so B and C are graph nodes the shortcut builder merges across: the
+// shortcut runs A to D (and D to A) over AB, BC and CD.
+const std::string kChain = R"(
+    A---B---C---D
+)";
+
+const gurka::ways kChainWays = {
+    {"AB", {{"highway", "primary"}, {"name", "Ridge Highway"}, {"maxspeed", "80"}}},
+    {"BC", {{"highway", "primary"}, {"name", "Ridge Highway"}, {"maxspeed", "80"}}},
+    {"CD", {{"highway", "primary"}, {"name", "Ridge Highway"}, {"maxspeed", "80"}}},
+};
+
+// Every edge flat except B-C, which gets `up` from B to C and `down` back; then the flags.
+gurka::map build_chain(const std::string& dir, uint32_t up, uint32_t down) {
+  const auto layout = gurka::detail::map_to_coordinates(kChain, kGridSize);
+  auto map = gurka::buildtiles(layout, kChainWays, {}, {}, dir);
+  auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
+  const auto bc = std::get<0>(gurka::findEdgeByNodes(*reader, layout, "B", "C"));
+  const auto cb = std::get<0>(gurka::findEdgeByNodes(*reader, layout, "C", "B"));
+  test::customize_edges(map.config, [&](const baldr::GraphId& id, baldr::DirectedEdge& e) {
+    e.set_weighted_grade(id == bc ? up : (id == cb ? down : 6));
+  });
+  mjolnir::ElevationBuilder::FlagSteepShortcuts(map.config);
+  return map;
+}
+
+const baldr::DirectedEdge* shortcut(const gurka::map& map, const std::string& from,
+                                    const std::string& to,
+                                    std::shared_ptr<baldr::GraphReader>& reader) {
+  reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
+  return std::get<1>(gurka::findEdgeByNodes(*reader, map.nodes, from, to));
+}
+
+sif::cost_ptr_t auto_cost(const gurka::map& map, const std::string& costing_options) {
+  const auto& a = map.nodes.at("A");
+  const auto& d = map.nodes.at("D");
+  const std::string req = R"({"locations":[{"lat":)" + std::to_string(a.lat()) + R"(,"lon":)" +
+                          std::to_string(a.lng()) + R"(},{"lat":)" + std::to_string(d.lat()) +
+                          R"(,"lon":)" + std::to_string(d.lng()) +
+                          R"(}],"costing":"auto","costing_options":{"auto":)" + costing_options +
+                          "}}";
+  Api request;
+  ParseApi(req, Options::route, request);
+  return sif::CostFactory().Create(request.options());
+}
+
+} // namespace
+
+TEST(AvoidSteepGradesShortcuts, ShortcutOverASteepEdgeIsFlagged) {
+  const auto map = build_chain("test/data/gurka_steep_shortcut", kSteepUp, kSteepDown);
+  std::shared_ptr<baldr::GraphReader> reader;
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"A", "D"},
+                                                                                 {"D", "A"}}) {
+    const auto* edge = shortcut(map, from, to, reader);
+    ASSERT_NE(edge, nullptr) << from << to;
+    ASSERT_TRUE(edge->is_shortcut()) << from << to;
+    EXPECT_TRUE(edge->hides_steep_grade()) << from << to;
+  }
+}
+
+TEST(AvoidSteepGradesShortcuts, ShortcutOverGentleEdgesIsNotFlagged) {
+  const auto map = build_chain("test/data/gurka_gentle_shortcut", kGentleUp, kGentleDown);
+  std::shared_ptr<baldr::GraphReader> reader;
+  const auto* edge = shortcut(map, "A", "D", reader);
+  ASSERT_NE(edge, nullptr);
+  ASSERT_TRUE(edge->is_shortcut());
+  EXPECT_FALSE(edge->hides_steep_grade());
+}
+
+// Flagging again after the grades change clears a flag that no longer applies, so a rerun
+// on the same tiles never leaves a stale one.
+TEST(AvoidSteepGradesShortcuts, FlagFollowsTheGrades) {
+  const auto map = build_chain("test/data/gurka_reflag_shortcut", kSteepUp, kSteepDown);
+  test::customize_edges(map.config,
+                        [](const baldr::GraphId&, baldr::DirectedEdge& e) { e.set_weighted_grade(6); });
+  mjolnir::ElevationBuilder::FlagSteepShortcuts(map.config);
+  std::shared_ptr<baldr::GraphReader> reader;
+  const auto* edge = shortcut(map, "A", "D", reader);
+  ASSERT_NE(edge, nullptr);
+  EXPECT_FALSE(edge->hides_steep_grade());
+}
+
+// The search asks the costing before it takes a shortcut. With the option on, a flagged
+// shortcut is refused and an unflagged one taken; with it off, every shortcut is taken as
+// before, which is what keeps routes without the option unchanged.
+TEST(AvoidSteepGradesShortcuts, OnlyTheOptionRefusesFlaggedShortcuts) {
+  const auto map = build_chain("test/data/gurka_costing_shortcut", kSteepUp, kSteepDown);
+  std::shared_ptr<baldr::GraphReader> reader;
+  const auto* flagged = shortcut(map, "A", "D", reader);
+  ASSERT_NE(flagged, nullptr);
+  ASSERT_TRUE(flagged->hides_steep_grade());
+  baldr::DirectedEdge unflagged = *flagged;
+  unflagged.set_hides_steep_grade(false);
+
+  const auto on = auto_cost(map, R"({"grade_avoidance":1})");
+  EXPECT_FALSE(on->AllowShortcut(flagged));
+  EXPECT_TRUE(on->AllowShortcut(&unflagged));
+
+  const auto off = auto_cost(map, "{}");
+  EXPECT_TRUE(off->AllowShortcut(flagged));
+  EXPECT_TRUE(off->AllowShortcut(&unflagged));
+}

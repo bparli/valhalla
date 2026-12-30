@@ -200,8 +200,8 @@ inline bool BidirectionalAStar::ExpandInner(baldr::GraphReader& graphreader,
   // edges while still expanding on the next level since we can still transition down to
   // that level. If using a shortcut, set the shortcuts mask.
   if (meta.edge->is_shortcut()) {
-    // Skip shortcuts if hierarchy limits are disabled
-    if (ignore_hierarchy_limits_ || !get_opp_edge_data())
+    // Skip shortcuts if hierarchy limits are disabled, or the costing refuses this one
+    if (ignore_hierarchy_limits_ || !costing_->AllowShortcut(meta.edge) || !get_opp_edge_data())
       return false;
 
     const auto& opp_edgestatus = FORWARD ? edgestatus_reverse_ : edgestatus_forward_;

@@ -128,6 +128,11 @@ constexpr ranged_default_t<float> kScenicPreferenceRange{0.0f, kDefaultScenicPre
 constexpr float kDefaultUrbanAvoidance = 0.0f;
 constexpr ranged_default_t<float> kUrbanAvoidanceRange{0.0f, kDefaultUrbanAvoidance, 4.0f};
 
+// Avoid Steep Grades strength (auto). 0 = off; 1 applies kGradeSurcharge (autocost.cc) as
+// written, larger values scale every surcharge.
+constexpr float kDefaultGradeAvoidance = 0.0f;
+constexpr ranged_default_t<float> kGradeAvoidanceRange{0.0f, kDefaultGradeAvoidance, 4.0f};
+
 // Default dimension
 constexpr float kDefaultHeight = 1.6f; // Meters (62.9921 inches)
 constexpr float kDefaultWidth = 1.9f;  // Meters (74.8031 inches)
@@ -597,6 +602,9 @@ void ParseBaseCostOptions(const rapidjson::Value& json,
                              scenic_preference, warnings);
 
   JSON_PBF_RANGED_DEFAULT_V2(co, kUrbanAvoidanceRange, json, "/urban_avoidance", urban_avoidance,
+                             warnings);
+
+  JSON_PBF_RANGED_DEFAULT_V2(co, kGradeAvoidanceRange, json, "/grade_avoidance", grade_avoidance,
                              warnings);
 
   JSON_PBF_DEFAULT_V2(co, cfg.motorhome_, json, "/motorhome", motorhome);

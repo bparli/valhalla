@@ -533,8 +533,10 @@ bool CostMatrix::ExpandInner(baldr::GraphReader& graphreader,
   };
 
   if (meta.edge->is_shortcut()) {
-    // Skip shortcuts if hierarchy limits are disabled or the opposing tile doesn't exist
-    if (ignore_hierarchy_limits_ || !get_opp_edge_data())
+    // Skip shortcuts if hierarchy limits are disabled, the costing refuses this one, or the
+    // opposing tile doesn't exist
+    if (ignore_hierarchy_limits_ || !costing_->AllowShortcut(meta.edge) ||
+        !get_opp_edge_data())
       return false;
 
     // Skip shortcut edges until we have stopped expanding on the next level. Use regular

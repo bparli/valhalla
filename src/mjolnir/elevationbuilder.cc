@@ -1,7 +1,9 @@
 #include "mjolnir/elevationbuilder.h"
 #include "baldr/graphconstants.h"
 #include "baldr/graphid.h"
+#include "baldr/directededge.h"
 #include "baldr/graphreader.h"
+#include "baldr/tilehierarchy.h"
 #include "midgard/elevation_encoding.h"
 #include "midgard/logging.h"
 #include "midgard/pointll.h"
@@ -356,6 +358,74 @@ void ElevationBuilder::Build(const boost::property_tree::ptree& pt,
   }
 
   LOG_INFO("Finished");
+
+  FlagSteepShortcuts(pt);
+}
+
+void ElevationBuilder::FlagSteepShortcuts(const boost::property_tree::ptree& pt) {
+  SCOPED_TIMER();
+  // Read the tile directory being built: a tile_extract left over from an earlier build
+  // would otherwise win, and its grades are not these.
+  auto mjolnir = pt.get_child("mjolnir");
+  mjolnir.erase("tile_extract");
+  mjolnir.erase("traffic_extract");
+  const auto tile_dir = mjolnir.get<std::string>("tile_dir");
+  GraphReader reader(mjolnir);
+
+  size_t shortcuts = 0, flagged = 0, unrecovered = 0, tiles_written = 0;
+  for (const auto& level : TileHierarchy::levels()) {
+    for (const auto& tile_id : reader.GetTileSet(level.level)) {
+      auto tile = reader.GetGraphTile(tile_id);
+      if (!tile)
+        continue;
+      std::vector<std::pair<uint32_t, bool>> changes;
+      const uint32_t count = tile->header()->directededgecount();
+      for (uint32_t i = 0; i < count; ++i) {
+        const DirectedEdge* edge = tile->directededge(i);
+        if (!edge->is_shortcut())
+          continue;
+        ++shortcuts;
+        const GraphId id(tile_id.tileid(), tile_id.level(), i);
+        const auto parts = reader.RecoverShortcut(id);
+        // Recovery returns the shortcut itself when it can't walk the superseded edges; its
+        // averaged grade is then all there is to go on.
+        if (parts.size() == 1 && parts.front() == id)
+          ++unrecovered;
+        bool steep = false;
+        for (const auto& part_id : parts) {
+          auto part_tile = reader.GetGraphTile(part_id);
+          if (part_tile && is_steep_grade_bin(part_tile->directededge(part_id)->weighted_grade())) {
+            steep = true;
+            break;
+          }
+        }
+        flagged += steep;
+        if (edge->hides_steep_grade() != steep)
+          changes.emplace_back(i, steep);
+      }
+      if (!changes.empty()) {
+        // Only the flag changes, so the rest of the tile is copied through as is.
+        GraphTileBuilder builder(tile_dir, tile_id, false);
+        if (builder.header()->has_ext_directededge())
+          throw std::runtime_error("FlagSteepShortcuts: tile " + std::to_string(tile_id.value) +
+                                   " has extended directed edges, which Update() would drop");
+        std::vector<NodeInfo> nodes(builder.GetNodes().begin(), builder.GetNodes().end());
+        std::vector<DirectedEdge> edges;
+        edges.reserve(count);
+        for (uint32_t i = 0; i < count; ++i)
+          edges.push_back(builder.directededge(i));
+        for (const auto& [i, steep] : changes)
+          edges[i].set_hides_steep_grade(steep);
+        builder.Update(nodes, edges);
+        ++tiles_written;
+      }
+      if (reader.OverCommitted())
+        reader.Trim();
+    }
+  }
+  LOG_INFO("Steep-grade shortcut flags: " + std::to_string(flagged) + " of " +
+           std::to_string(shortcuts) + " shortcuts flagged, " + std::to_string(tiles_written) +
+           " tiles rewritten, " + std::to_string(unrecovered) + " shortcuts not recoverable");
 }
 
 } // namespace mjolnir

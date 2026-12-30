@@ -285,6 +285,17 @@ public:
   virtual bool AllowMultiPass() const;
 
   /**
+   * May the search take this shortcut instead of the edges it supersedes? A costing that
+   * prices something a shortcut cannot carry (a shortcut's grade is averaged over its whole
+   * shape) refuses it, and the search then walks the superseded edges, each costed on its
+   * own. Checked before the shortcuts mask is set, so refusing strands nothing.
+   * @param  shortcut  The shortcut directed edge.
+   */
+  virtual bool AllowShortcut(const baldr::DirectedEdge* /*shortcut*/) const {
+    return true;
+  }
+
+  /**
    * Get the pass number.
    * @return  Returns the pass through the algorithm.
    */
@@ -1406,6 +1417,8 @@ protected:
   float scenic_preference_{1.0f};
   // Dense-area penalty strength [0,4]; 0 = off (Avoid Cities).
   float urban_avoidance_{0.0f};
+  // Steep-grade surcharge strength [0,4]; 0 = off (Avoid Steep Grades, auto only).
+  float grade_avoidance_{0.0f};
 
   bool exclude_cash_only_tolls_{false};
 
@@ -1518,6 +1531,7 @@ protected:
     prefer_scenic_roads_ = costing_options.prefer_scenic_roads();
     scenic_preference_ = costing_options.scenic_preference();
     urban_avoidance_ = costing_options.urban_avoidance();
+    grade_avoidance_ = costing_options.grade_avoidance();
 
     exclude_unpaved_ = costing_options.exclude_unpaved();
     exclude_bridges_ = costing_options.exclude_bridges();

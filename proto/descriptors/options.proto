@@ -385,6 +385,11 @@ message Costing {
     // caravan=no. Auto costing only. Both default to false, which ignores those tags.
     bool motorhome = 906;
     bool trailer = 907;
+    // Avoid Steep Grades: strength of the grade surcharge, [0,4]. 0 (the default) is off; 1
+    // applies the per-grade surcharges in kGradeSurcharge (autocost.cc) as written, 2 doubles
+    // them, and so on. Keys off each edge's weighted_grade, so tiles built without elevation
+    // read flat and the option does nothing there. Auto costing only.
+    float grade_avoidance = 908;
   }
 
   oneof has_options {
