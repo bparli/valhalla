@@ -95,8 +95,9 @@ inline float urban_multiplier(uint32_t density, float avoidance) {
 //
 // Every charged bin is at least 1: a steep edge then costs at least as much as a flat,
 // plain edge of the same length whatever its scenic tier or curvature (see EdgeCost), which
-// is what lets a steep grade outweigh Prefer Scenic / Prefer Curvy at strength 1. Tuned on
-// 38 mountain and flat trips x 4 profiles (road-sorties GRADE_AVOIDANCE_EVAL.md).
+// is what lets a steep grade outweigh Prefer Scenic / Prefer Curvy from strength 1 up.
+// road-sorties sends 3: tuned on 38 mountain and 32 long trips x 4 profiles
+// (road-sorties GRADE_AVOIDANCE_EVAL.md).
 constexpr float kGradeSurcharge[] = {7.0f, 5.0f, 3.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                      0.0f, 1.0f, 3.0f, 5.0f, 7.0f, 7.0f, 7.0f, 7.0f};
 
@@ -653,14 +654,23 @@ Cost AutoCost::EdgeCost(const baldr::DirectedEdge* edge,
   }
 
   if (grade_avoidance_ > 0.0f) {
-    // Avoid Steep Grades: like Avoid Cities, a surcharge on the cost *before* the curvy and
-    // scenic discounts. A steep edge of length L with scenic factor s then costs L * (s + g)
-    // under length costing, where g = grade_avoidance * kGradeSurcharge: at g >= 1 it costs at
-    // least as much as a flat, plain edge of the same length, whatever its scenic tier or
-    // curvature, so a steep grade outweighs the scenic preference. Multiplying the
-    // discounted cost instead would leave a premier byway (x0.05) needing g = 19 to break
-    // even. Unitless, so it means the same under time costing.
-    cost += undiscounted * grade_avoidance_ * kGradeSurcharge[edge->weighted_grade()];
+    // Avoid Steep Grades: a surcharge on the edge's *plain* cost -- its driving time, or its
+    // length under curvy/scenic length costing -- before any preference factor or discount.
+    // A steep edge of length L with scenic factor s then costs about L * (s + g) under length
+    // costing, where g = grade_avoidance * kGradeSurcharge: at g >= 1 it costs at least as
+    // much as a flat, plain edge of the same length, whatever its scenic tier or curvature,
+    // so a steep grade outweighs the scenic preference. Multiplying the discounted cost
+    // instead would leave a premier byway (x0.05) needing g = 19 to break even.
+    //
+    // Not the factored cost (`undiscounted`, which Avoid Cities uses): the factor carries the
+    // other preferences, and the surcharge would compound with them. Under Avoid Highways a
+    // motorway's factor is 9, so a steep motorway edge paid 9x the surcharge and
+    // avoid-highways trips took detours of 8 hours and more to escape it. On the plain cost a
+    // steep grade costs the same whatever else is set.
+    const float plain = (prefer_curvy_roads_ || prefer_scenic_roads_)
+                            ? edge->length()
+                            : sec * inv_distance_factor_ + edge->length() * distance_factor_;
+    cost += plain * grade_avoidance_ * kGradeSurcharge[edge->weighted_grade()];
   }
 
   // base cost before the factor is a linear combination of time vs distance, depending on which

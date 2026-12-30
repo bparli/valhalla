@@ -10,8 +10,8 @@ using namespace valhalla;
 
 namespace {
 
-// Pass Road runs straight from A to C (8 grid units); Valley Road goes around through D and E
-// (12 units, 50% longer). A map this small has no elevation, so after the build the pass's
+// Pass Road runs straight from A to C (8 km); Valley Road goes around through D and E
+// (14 km, 75% longer). A map this small has no elevation, so after the build the pass's
 // edges are given a steep weighted grade -- climbing from A to C, descending from C to A --
 // and every other edge stays flat (bin 6).
 //
@@ -38,6 +38,13 @@ const gurka::ways kWays = {
     {"ADEC", {{"highway", "primary"}, {"name", "Valley Road"}, {"maxspeed", "60"}}},
 };
 
+// The same map with a slow valley road (maxspeed 10): about 5.5x the pass's driving time.
+const gurka::ways kSlowValleyWays = {
+    {"AB", {{"highway", "primary"}, {"name", "Pass Road"}, {"maxspeed", "60"}}},
+    {"BC", {{"highway", "primary"}, {"name", "Pass Road"}, {"maxspeed", "60"}}},
+    {"ADEC", {{"highway", "primary"}, {"name", "Valley Road"}, {"maxspeed", "10"}}},
+};
+
 gurka::relations make_relations() {
   auto byway = [](const std::string& way) {
     return gurka::relation{{{gurka::way_member, way, ""}},
@@ -51,6 +58,7 @@ gurka::relations make_relations() {
 
 gurka::map steep_map;
 gurka::map gentle_map;
+gurka::map slow_valley_map;
 
 std::vector<std::string> names(const valhalla::Api& result) {
   std::vector<std::string> out;
@@ -71,12 +79,21 @@ valhalla::Api route(const gurka::map& map,
 }
 
 const std::vector<std::string> kPass{"Pass Road"};
+
+// Strengths the "option on" tests run at: 1 is the smallest at which every charged bin's
+// surcharge reaches 1 (a steep edge outweighs any scenic or curvy discount), and 3 is what
+// road-sorties sends for Avoid Steep Grades (GRADE_AVOIDANCE_EVAL.md).
+const std::vector<std::string> kOnStrengths{"1", "3"};
+constexpr char kGradeAvoidance[] = "/costing_options/auto/grade_avoidance";
 const std::vector<std::string> kValley{"Valley Road"};
 
 // Builds the map and sets the pass's grades (up from A to C) and curvature.
-gurka::map build(const std::string& dir, uint32_t up, uint32_t down) {
+gurka::map build(const std::string& dir,
+                 uint32_t up,
+                 uint32_t down,
+                 const gurka::ways& ways = kWays) {
   const auto layout = gurka::detail::map_to_coordinates(kMap, kGridSize);
-  auto map = gurka::buildtiles(layout, kWays, {}, make_relations(), dir);
+  auto map = gurka::buildtiles(layout, ways, {}, make_relations(), dir);
   auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
   std::unordered_map<uint64_t, uint32_t> grade;
   for (const auto& [from, to, bin] : std::vector<std::tuple<std::string, std::string, uint32_t>>{
@@ -99,6 +116,8 @@ protected:
   static void SetUpTestSuite() {
     steep_map = build("test/data/gurka_avoid_steep_grades", kSteepUp, kSteepDown);
     gentle_map = build("test/data/gurka_avoid_steep_grades_gentle", kGentleUp, kGentleDown);
+    slow_valley_map =
+        build("test/data/gurka_avoid_steep_grades_slow", kSteepUp, kSteepDown, kSlowValleyWays);
   }
 };
 
@@ -134,34 +153,59 @@ TEST_F(AvoidSteepGrades, ZeroStrengthIsOff) {
 
 // A climb and a descent are both avoided: the descent is the brake-fade risk for a heavy rig.
 TEST_F(AvoidSteepGrades, AvoidsTheClimbAndTheDescent) {
-  const std::unordered_map<std::string, std::string> on{
-      {"/costing_options/auto/grade_avoidance", "1"}};
-  EXPECT_EQ(names(route(steep_map, {"A", "C"}, on)), kValley);
-  EXPECT_EQ(names(route(steep_map, {"C", "A"}, on)), kValley);
+  for (const auto& strength : kOnStrengths) {
+    const std::unordered_map<std::string, std::string> on{{kGradeAvoidance, strength}};
+    EXPECT_EQ(names(route(steep_map, {"A", "C"}, on)), kValley) << strength;
+    EXPECT_EQ(names(route(steep_map, {"C", "A"}, on)), kValley) << strength;
+  }
 }
 
-// Strength scales the surcharge: a token amount does not justify a 50% longer drive.
+// Strength scales the surcharge: a token amount does not justify a 75% longer drive.
 TEST_F(AvoidSteepGrades, WeakStrengthKeepsTheShortRoute) {
   EXPECT_EQ(names(route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", "0.1"}})),
             kPass);
 }
 
+// Strength sets how long a detour is worth taking. On bin 10 the pass costs (1 + 3 x strength)
+// times its driving time: 4x at strength 1, 10x at 3. The slow valley takes about 5.5x as
+// long, so strength 1 keeps the pass and strength 3 takes the valley.
+TEST_F(AvoidSteepGrades, StrongerStrengthAcceptsLongerDetours) {
+  const auto pass = route(slow_valley_map, {"A", "C"});
+  const auto valley = route(slow_valley_map, {"A", "D", "E", "C"});
+  ASSERT_EQ(names(pass), kPass);
+  double valley_time = 0;
+  for (const auto& leg : valley.directions().routes(0).legs())
+    valley_time += leg.summary().time();
+  const double ratio = valley_time / pass.directions().routes(0).legs(0).summary().time();
+  // Between the pass's cost at strength 1 and at 3, with room on both sides.
+  ASSERT_GT(ratio, 4.5);
+  ASSERT_LT(ratio, 9.0);
+
+  EXPECT_EQ(names(route(slow_valley_map, {"A", "C"}, {{kGradeAvoidance, "1"}})), kPass);
+  EXPECT_EQ(names(route(slow_valley_map, {"A", "C"}, {{kGradeAvoidance, "3"}})), kValley);
+  EXPECT_EQ(names(route(slow_valley_map, {"C", "A"}, {{kGradeAvoidance, "3"}})), kValley);
+}
+
 // Grades an ordinary car or rig climbs without thinking about it cost nothing.
 TEST_F(AvoidSteepGrades, GentleGradesAreFree) {
-  const std::unordered_map<std::string, std::string> on{
-      {"/costing_options/auto/grade_avoidance", "1"}};
-  EXPECT_EQ(names(route(gentle_map, {"A", "C"}, on)), kPass);
-  EXPECT_EQ(names(route(gentle_map, {"C", "A"}, on)), kPass);
+  for (const auto& strength : {"1", "3", "4"}) {
+    const std::unordered_map<std::string, std::string> on{{kGradeAvoidance, strength}};
+    EXPECT_EQ(names(route(gentle_map, {"A", "C"}, on)), kPass) << strength;
+    EXPECT_EQ(names(route(gentle_map, {"C", "A"}, on)), kPass) << strength;
+  }
 }
 
 // The time the route reports is real driving time; the surcharge only steers.
 TEST_F(AvoidSteepGrades, ReportedTimeIsUnpenalized) {
   const auto valley_only = route(steep_map, {"A", "D", "E", "C"});
-  const auto avoided = route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", "1"}});
   double valley_time = 0;
   for (const auto& leg : valley_only.directions().routes(0).legs())
     valley_time += leg.summary().time();
-  EXPECT_NEAR(avoided.directions().routes(0).legs(0).summary().time(), valley_time, 1.0);
+  for (const auto& strength : kOnStrengths) {
+    const auto avoided = route(steep_map, {"A", "C"}, {{kGradeAvoidance, strength}});
+    EXPECT_NEAR(avoided.directions().routes(0).legs(0).summary().time(), valley_time, 1.0)
+        << strength;
+  }
 }
 
 // Like every ranged costing option, a value outside [0,4] falls back to the default (off)
@@ -176,32 +220,35 @@ TEST_F(AvoidSteepGrades, OutOfRangeStrengthFallsBackToOff) {
 
 // The design decision that matters most. Pass Road is a premier byway (scenic cost x0.05)
 // and very curvy (cost / 150), so Prefer Scenic and Prefer Curvy both take it by a wide
-// margin. The grade surcharge is charged on the edge's cost *before* those discounts, so at
-// strength 1 the steep pass costs more than the flat valley road under either preference.
+// margin. The grade surcharge is charged on the edge's cost *before* those discounts, so from
+// strength 1 up the steep pass costs more than the flat valley road under either preference.
 // Charged on the discounted cost it would be worth 5% (scenic) or under 1% (curvy) of that,
 // and the route would stay on the pass.
 TEST_F(AvoidSteepGrades, SteepGradesOutweighScenicAndCurvy) {
   for (const auto* pref : {"/costing_options/auto/prefer_scenic_roads",
                            "/costing_options/auto/prefer_curvy_roads"}) {
     EXPECT_EQ(names(route(steep_map, {"A", "C"}, {{pref, "1"}})), kPass) << pref;
-    EXPECT_EQ(names(route(steep_map, {"A", "C"},
-                          {{pref, "1"}, {"/costing_options/auto/grade_avoidance", "1"}})),
-              kValley)
-        << pref;
-    EXPECT_EQ(names(route(steep_map, {"C", "A"},
-                          {{pref, "1"}, {"/costing_options/auto/grade_avoidance", "1"}})),
-              kValley)
-        << pref;
+    for (const auto& strength : kOnStrengths) {
+      EXPECT_EQ(names(route(steep_map, {"A", "C"}, {{pref, "1"}, {kGradeAvoidance, strength}})),
+                kValley)
+          << pref << " " << strength;
+      EXPECT_EQ(names(route(steep_map, {"C", "A"}, {{pref, "1"}, {kGradeAvoidance, strength}})),
+                kValley)
+          << pref << " " << strength;
+    }
   }
 }
 
 // Under scenic costing the flat byway keeps its full discount, so grade avoidance does not
 // push a route off a scenic road that isn't steep: the gentle pass stays the choice.
 TEST_F(AvoidSteepGrades, FlatScenicRoadKeepsItsDiscount) {
-  EXPECT_EQ(names(route(gentle_map, {"A", "C"},
-                        {{"/costing_options/auto/prefer_scenic_roads", "1"},
-                         {"/costing_options/auto/grade_avoidance", "1"}})),
-            kPass);
+  for (const auto& strength : kOnStrengths) {
+    EXPECT_EQ(names(route(gentle_map, {"A", "C"},
+                          {{"/costing_options/auto/prefer_scenic_roads", "1"},
+                           {kGradeAvoidance, strength}})),
+              kPass)
+        << strength;
+  }
 }
 
 // --- The shortcut flag -----------------------------------------------------------------------
@@ -225,10 +272,19 @@ const gurka::ways kChainWays = {
     {"CD", {{"highway", "primary"}, {"name", "Ridge Highway"}, {"maxspeed", "80"}}},
 };
 
+const gurka::ways kMotorwayChainWays = {
+    {"AB", {{"highway", "motorway"}, {"name", "Ridge Freeway"}, {"maxspeed", "100"}}},
+    {"BC", {{"highway", "motorway"}, {"name", "Ridge Freeway"}, {"maxspeed", "100"}}},
+    {"CD", {{"highway", "motorway"}, {"name", "Ridge Freeway"}, {"maxspeed", "100"}}},
+};
+
 // Every edge flat except B-C, which gets `up` from B to C and `down` back; then the flags.
-gurka::map build_chain(const std::string& dir, uint32_t up, uint32_t down) {
+gurka::map build_chain(const std::string& dir,
+                       uint32_t up,
+                       uint32_t down,
+                       const gurka::ways& ways = kChainWays) {
   const auto layout = gurka::detail::map_to_coordinates(kChain, kGridSize);
-  auto map = gurka::buildtiles(layout, kChainWays, {}, {}, dir);
+  auto map = gurka::buildtiles(layout, ways, {}, {}, dir);
   auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
   const auto bc = std::get<0>(gurka::findEdgeByNodes(*reader, layout, "B", "C"));
   const auto cb = std::get<0>(gurka::findEdgeByNodes(*reader, layout, "C", "B"));
@@ -314,4 +370,42 @@ TEST(AvoidSteepGradesShortcuts, OnlyTheOptionRefusesFlaggedShortcuts) {
   const auto off = auto_cost(map, "{}");
   EXPECT_TRUE(off->AllowShortcut(flagged));
   EXPECT_TRUE(off->AllowShortcut(&unflagged));
+}
+
+// The surcharge is a multiple of the edge's plain driving time, so a steep grade costs the
+// same whatever else is set. Charged on the cost after the other preferences it compounded
+// with them: Avoid Highways makes a motorway cost 9x, and a steep motorway's surcharge with
+// it, which sent avoid-highways trips on detours of 8 hours and more.
+TEST(AvoidSteepGradesCost, SurchargeIgnoresOtherPreferences) {
+  const auto map =
+      build_chain("test/data/gurka_steep_motorway", kSteepUp, kSteepDown, kMotorwayChainWays);
+  auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
+  const auto [flat_id, flat] =
+      gurka::findEdgeByNodes(*reader, map.nodes, "A", "B");
+  const auto [steep_id, steep] =
+      gurka::findEdgeByNodes(*reader, map.nodes, "B", "C");
+  ASSERT_EQ(steep->weighted_grade(), kSteepUp);
+  ASSERT_EQ(flat->weighted_grade(), 6u);
+  ASSERT_EQ(steep->length(), flat->length());
+
+  auto surcharge = [&](const std::string& options, float& flat_secs) {
+    const auto cost = auto_cost(map, options);
+    uint8_t flow = 0;
+    const auto f = cost->EdgeCost(flat, flat_id, reader->GetGraphTile(flat_id),
+                                  baldr::TimeInfo::invalid(), flow);
+    const auto s = cost->EdgeCost(steep, steep_id, reader->GetGraphTile(steep_id),
+                                  baldr::TimeInfo::invalid(), flow);
+    flat_secs = f.secs;
+    return s.cost - f.cost;
+  };
+  float secs = 0;
+  const float plain = surcharge(R"({"grade_avoidance":3})", secs);
+  // Bin 10 charges 3 per unit of strength: 9x the edge's driving time at strength 3.
+  EXPECT_NEAR(plain, 9.0f * secs, 0.01f * plain);
+  for (const auto* other : {R"({"grade_avoidance":3,"use_highways":0})",
+                            R"({"grade_avoidance":3,"use_highways":1})",
+                            R"({"grade_avoidance":3,"urban_avoidance":4})",
+                            R"({"grade_avoidance":3,"use_tolls":0})"}) {
+    EXPECT_NEAR(surcharge(other, secs), plain, 0.01f * plain) << other;
+  }
 }
