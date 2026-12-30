@@ -96,7 +96,7 @@ inline float urban_multiplier(uint32_t density, float avoidance) {
 // Every charged bin is at least 1: a steep edge then costs at least as much as a flat,
 // plain edge of the same length whatever its scenic tier or curvature (see EdgeCost), which
 // is what lets a steep grade outweigh Prefer Scenic / Prefer Curvy from strength 1 up.
-// road-sorties sends 3: tuned on 38 mountain and 32 long trips x 4 profiles
+// road-sorties sends 2: tuned on 38 mountain and 32 long trips x 4 profiles
 // (road-sorties GRADE_AVOIDANCE_EVAL.md).
 constexpr float kGradeSurcharge[] = {7.0f, 5.0f, 3.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                      0.0f, 1.0f, 3.0f, 5.0f, 7.0f, 7.0f, 7.0f, 7.0f};

@@ -11,7 +11,7 @@ using namespace valhalla;
 namespace {
 
 // Pass Road runs straight from A to C (8 km); Valley Road goes around through D and E
-// (14 km, 75% longer). A map this small has no elevation, so after the build the pass's
+// (11 km, about 40% longer). D and E are bends in one valley edge, not junctions. A map this small has no elevation, so after the build the pass's
 // edges are given a steep weighted grade -- climbing from A to C, descending from C to A --
 // and every other edge stays flat (bin 6).
 //
@@ -38,11 +38,11 @@ const gurka::ways kWays = {
     {"ADEC", {{"highway", "primary"}, {"name", "Valley Road"}, {"maxspeed", "60"}}},
 };
 
-// The same map with a slow valley road (maxspeed 10): about 5.5x the pass's driving time.
+// The same map with a slow valley road (maxspeed 14): about 5.9x the pass's driving time.
 const gurka::ways kSlowValleyWays = {
     {"AB", {{"highway", "primary"}, {"name", "Pass Road"}, {"maxspeed", "60"}}},
     {"BC", {{"highway", "primary"}, {"name", "Pass Road"}, {"maxspeed", "60"}}},
-    {"ADEC", {{"highway", "primary"}, {"name", "Valley Road"}, {"maxspeed", "10"}}},
+    {"ADEC", {{"highway", "primary"}, {"name", "Valley Road"}, {"maxspeed", "14"}}},
 };
 
 gurka::relations make_relations() {
@@ -81,9 +81,9 @@ valhalla::Api route(const gurka::map& map,
 const std::vector<std::string> kPass{"Pass Road"};
 
 // Strengths the "option on" tests run at: 1 is the smallest at which every charged bin's
-// surcharge reaches 1 (a steep edge outweighs any scenic or curvy discount), and 3 is what
+// surcharge reaches 1 (a steep edge outweighs any scenic or curvy discount), and 2 is what
 // road-sorties sends for Avoid Steep Grades (GRADE_AVOIDANCE_EVAL.md).
-const std::vector<std::string> kOnStrengths{"1", "3"};
+const std::vector<std::string> kOnStrengths{"1", "2"};
 constexpr char kGradeAvoidance[] = "/costing_options/auto/grade_avoidance";
 const std::vector<std::string> kValley{"Valley Road"};
 
@@ -160,35 +160,37 @@ TEST_F(AvoidSteepGrades, AvoidsTheClimbAndTheDescent) {
   }
 }
 
-// Strength scales the surcharge: a token amount does not justify a 75% longer drive.
+// Strength scales the surcharge: a token amount does not justify a 40% longer drive.
 TEST_F(AvoidSteepGrades, WeakStrengthKeepsTheShortRoute) {
   EXPECT_EQ(names(route(steep_map, {"A", "C"}, {{"/costing_options/auto/grade_avoidance", "0.1"}})),
             kPass);
 }
 
-// Strength sets how long a detour is worth taking. On bin 10 the pass costs (1 + 3 x strength)
-// times its driving time: 4x at strength 1, 10x at 3. The slow valley takes about 5.5x as
-// long, so strength 1 keeps the pass and strength 3 takes the valley.
+// Strength sets how long a detour is worth taking. On bin 10 the surcharge is 3 x strength
+// times the pass's driving time, on top of its normal cost (0.85 x driving time on this
+// rural road), so the pass costs as much as a flat road taking 1 + 3 x strength / 0.85 times
+// as long: 4.5x at strength 1, 8.1x at 2. The slow valley takes about 5.9x as long, so
+// strength 1 keeps the pass and strength 2 takes the valley.
 TEST_F(AvoidSteepGrades, StrongerStrengthAcceptsLongerDetours) {
   const auto pass = route(slow_valley_map, {"A", "C"});
-  const auto valley = route(slow_valley_map, {"A", "D", "E", "C"});
+  // The valley's own time, from the route the strongest setting takes.
+  const auto valley = route(slow_valley_map, {"A", "C"}, {{kGradeAvoidance, "4"}});
   ASSERT_EQ(names(pass), kPass);
-  double valley_time = 0;
-  for (const auto& leg : valley.directions().routes(0).legs())
-    valley_time += leg.summary().time();
-  const double ratio = valley_time / pass.directions().routes(0).legs(0).summary().time();
-  // Between the pass's cost at strength 1 and at 3, with room on both sides.
-  ASSERT_GT(ratio, 4.5);
-  ASSERT_LT(ratio, 9.0);
+  ASSERT_EQ(names(valley), kValley);
+  const double ratio = valley.directions().routes(0).legs(0).summary().time() /
+                       pass.directions().routes(0).legs(0).summary().time();
+  // Between the pass's cost at strength 1 and at 2, with room on both sides.
+  ASSERT_GT(ratio, 5.0);
+  ASSERT_LT(ratio, 7.0);
 
   EXPECT_EQ(names(route(slow_valley_map, {"A", "C"}, {{kGradeAvoidance, "1"}})), kPass);
-  EXPECT_EQ(names(route(slow_valley_map, {"A", "C"}, {{kGradeAvoidance, "3"}})), kValley);
-  EXPECT_EQ(names(route(slow_valley_map, {"C", "A"}, {{kGradeAvoidance, "3"}})), kValley);
+  EXPECT_EQ(names(route(slow_valley_map, {"A", "C"}, {{kGradeAvoidance, "2"}})), kValley);
+  EXPECT_EQ(names(route(slow_valley_map, {"C", "A"}, {{kGradeAvoidance, "2"}})), kValley);
 }
 
 // Grades an ordinary car or rig climbs without thinking about it cost nothing.
 TEST_F(AvoidSteepGrades, GentleGradesAreFree) {
-  for (const auto& strength : {"1", "3", "4"}) {
+  for (const auto& strength : {"1", "2", "4"}) {
     const std::unordered_map<std::string, std::string> on{{kGradeAvoidance, strength}};
     EXPECT_EQ(names(route(gentle_map, {"A", "C"}, on)), kPass) << strength;
     EXPECT_EQ(names(route(gentle_map, {"C", "A"}, on)), kPass) << strength;
@@ -399,13 +401,13 @@ TEST(AvoidSteepGradesCost, SurchargeIgnoresOtherPreferences) {
     return s.cost - f.cost;
   };
   float secs = 0;
-  const float plain = surcharge(R"({"grade_avoidance":3})", secs);
-  // Bin 10 charges 3 per unit of strength: 9x the edge's driving time at strength 3.
-  EXPECT_NEAR(plain, 9.0f * secs, 0.01f * plain);
-  for (const auto* other : {R"({"grade_avoidance":3,"use_highways":0})",
-                            R"({"grade_avoidance":3,"use_highways":1})",
-                            R"({"grade_avoidance":3,"urban_avoidance":4})",
-                            R"({"grade_avoidance":3,"use_tolls":0})"}) {
+  const float plain = surcharge(R"({"grade_avoidance":2})", secs);
+  // Bin 10 charges 3 per unit of strength: 6x the edge's driving time at strength 2.
+  EXPECT_NEAR(plain, 6.0f * secs, 0.01f * plain);
+  for (const auto* other : {R"({"grade_avoidance":2,"use_highways":0})",
+                            R"({"grade_avoidance":2,"use_highways":1})",
+                            R"({"grade_avoidance":2,"urban_avoidance":4})",
+                            R"({"grade_avoidance":2,"use_tolls":0})"}) {
     EXPECT_NEAR(surcharge(other, secs), plain, 0.01f * plain) << other;
   }
 }
