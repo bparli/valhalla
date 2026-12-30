@@ -583,4 +583,5 @@ message Options {
 
   // road-sorties fork additions live at 900+ so upstream's sequential allocation never collides.
   bool sign_points = 900;                                          // Include traffic signal / stop / yield / speed-limit points per route (valhalla serializer)
+  bool steep_grades = 901;                                         // Include the steep climbs and descents per route (valhalla serializer)
 }

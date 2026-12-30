@@ -1,4 +1,5 @@
 #include "route_serializer_valhalla.h"
+#include "baldr/graphconstants.h"
 #include "baldr/rapidjson_utils.h"
 #include "midgard/aabb2.h"
 #include "midgard/encoded.h"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -990,6 +992,102 @@ void sign_points(const valhalla::Api& api, int route_index, rapidjson::writer_wr
   writer.set_precision(tyr::kDefaultPrecision);
   writer.end_object();
 }
+// steep_grades (road-sorties fork): the steep climbs and descents along one route, in route
+// order, for the app's warning pins and warning line.
+//
+// "Steep" is exactly what Avoid Steep Grades charges for -- baldr::is_steep_grade_bin on each
+// edge's weighted grade, in the direction of travel -- so a pin marks a grade the costing
+// either could not avoid or was not asked to. Same-direction steep edges separated by up to
+// kSteepGapM of gentler road are one stretch (a climb with a level bend in it is one climb),
+// and a stretch is reported only once it holds kSteepMinM of steep road: on the mountain
+// corpus that keeps about 5 pins per route (p90 13) covering three quarters of the steep
+// road, where every steep edge would be a dozen. No grade figure is given: tile grades read
+// about 0.7x the posted grade, so a number would mislead either way.
+constexpr double kSteepGapM = 500.0;
+constexpr double kSteepMinM = 1000.0;
+
+struct SteepStretch {
+  bool up;
+  PointLL begin;
+  PointLL end;
+  double begin_m;  // along the route to the stretch's first steep edge
+  double length_m; // first steep edge's begin to last steep edge's end
+  double steep_m;  // of which on steep edges
+};
+
+std::vector<SteepStretch> steep_stretches(const valhalla::Api& api, int route_index) {
+  std::vector<SteepStretch> out;
+  std::optional<SteepStretch> cur;
+  double gap_m = 0;   // gentler road since cur's last steep edge
+  double along_m = 0; // route distance at the current edge's begin
+  auto close = [&]() {
+    if (cur && cur->steep_m >= kSteepMinM) {
+      out.push_back(*cur);
+    }
+    cur.reset();
+  };
+  for (const auto& leg : api.trip().routes(route_index).legs()) {
+    const auto shape = midgard::decode<std::vector<PointLL>>(leg.shape());
+    for (const auto& node : leg.node()) {
+      if (!node.has_edge()) {
+        continue;
+      }
+      const auto& edge = node.edge();
+      const double len_m = edge.length_km() * 1000.0;
+      const auto bin = static_cast<uint32_t>(
+          std::clamp(std::lround(edge.weighted_grade() * 0.6f + 6.0f), 0L, 15L));
+      if (!baldr::is_steep_grade_bin(bin) || edge.begin_shape_index() >= shape.size() ||
+          edge.end_shape_index() >= shape.size()) {
+        if (cur) {
+          gap_m += len_m;
+          if (gap_m > kSteepGapM) {
+            close();
+          }
+        }
+        along_m += len_m;
+        continue;
+      }
+      const bool up = bin > baldr::kFlatGradeBin;
+      if (cur && cur->up == up) {
+        cur->length_m += gap_m + len_m;
+        cur->steep_m += len_m;
+        cur->end = shape[edge.end_shape_index()];
+      } else {
+        close();
+        cur = SteepStretch{up,     shape[edge.begin_shape_index()], shape[edge.end_shape_index()],
+                           along_m, len_m,                          len_m};
+      }
+      gap_m = 0;
+      along_m += len_m;
+    }
+  }
+  close();
+  return out;
+}
+
+void steep_grades(const valhalla::Api& api, int route_index, rapidjson::writer_wrapper_t& writer) {
+  writer.start_array("steep_grades");
+  for (const auto& s : steep_stretches(api, route_index)) {
+    writer.start_object();
+    writer("direction", s.up ? "up" : "down");
+    writer.set_precision(tyr::kCoordinatePrecision);
+    writer.start_array("begin");
+    writer(s.begin.lng());
+    writer(s.begin.lat());
+    writer.end_array();
+    writer.start_array("end");
+    writer(s.end.lng());
+    writer(s.end.lat());
+    writer.end_array();
+    writer.set_precision(1);
+    writer("begin_m", s.begin_m);
+    writer("length_m", s.length_m);
+    writer("steep_m", s.steep_m);
+    writer.set_precision(tyr::kDefaultPrecision);
+    writer.end_object();
+  }
+  writer.end_array();
+}
 } // namespace
 
 namespace valhalla_serializers {
@@ -1021,6 +1119,10 @@ std::string serialize(Api& api) {
 
     if (api.options().sign_points()) {
       sign_points(api, i, writer);
+    }
+
+    if (api.options().steep_grades()) {
+      steep_grades(api, i, writer);
     }
 
     // get serialized warnings

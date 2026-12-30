@@ -914,6 +914,12 @@ void from_json(rapidjson::Document& doc, Options::Action action, Api& api) {
     options.set_admin_crossings(*admin_crossings);
   }
 
+  // whether to output steep_grades (fork: the steep climbs and descents per route)
+  auto steep_grades = rapidjson::get_optional<bool>(doc, "/steep_grades");
+  if (steep_grades) {
+    options.set_steep_grades(*steep_grades);
+  }
+
   // whether to output sign_points (fork: signals, stop/yield signs, speed-limit changes per route)
   auto sign_points = rapidjson::get_optional<bool>(doc, "/sign_points");
   if (sign_points) {

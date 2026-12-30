@@ -1,3 +1,4 @@
+#include "baldr/rapidjson_utils.h"
 #include "gurka.h"
 #include "mjolnir/elevationbuilder.h"
 #include "sif/costfactory.h"
@@ -409,5 +410,144 @@ TEST(AvoidSteepGradesCost, SurchargeIgnoresOtherPreferences) {
                             R"({"grade_avoidance":2,"urban_avoidance":4})",
                             R"({"grade_avoidance":2,"use_tolls":0})"}) {
     EXPECT_NEAR(surcharge(other, secs), plain, 0.01f * plain) << other;
+  }
+}
+
+// --- Steep stretches in the route response ----------------------------------------------------
+//
+// With "steep_grades": true the route lists its steep climbs and descents for the app's warning
+// pins: same-direction steep edges up to 500 m apart are one stretch, and a stretch counts once
+// it holds 1 km of steep road.
+
+namespace {
+
+// 100 m per character: AB 1.1 km, BC 300 m, CD 1.1 km, DE 900 m, EF 700 m.
+const std::string kStretchMap = R"(
+    A----------B--C----------D--------E------F
+)";
+
+const gurka::ways kStretchWays = {
+    {"AB", {{"highway", "primary"}, {"name", "Grade Road"}}},
+    {"BC", {{"highway", "primary"}, {"name", "Grade Road"}}},
+    {"CD", {{"highway", "primary"}, {"name", "Grade Road"}}},
+    {"DE", {{"highway", "primary"}, {"name", "Grade Road"}}},
+    {"EF", {{"highway", "primary"}, {"name", "Grade Road"}}},
+};
+
+// Each listed piece gets `bin` from its first node to its second and the mirror bin back;
+// every other edge is flat.
+gurka::map build_stretches(const std::string& dir,
+                           const std::vector<std::tuple<std::string, std::string, uint32_t>>& bins) {
+  const auto layout = gurka::detail::map_to_coordinates(kStretchMap, 100);
+  auto map = gurka::buildtiles(layout, kStretchWays, {}, {}, dir);
+  auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
+  std::unordered_map<uint64_t, uint32_t> grade;
+  for (const auto& [from, to, bin] : bins) {
+    grade[std::get<0>(gurka::findEdgeByNodes(*reader, layout, from, to)).value] = bin;
+    grade[std::get<0>(gurka::findEdgeByNodes(*reader, layout, to, from)).value] = 12 - bin;
+  }
+  test::customize_edges(map.config, [&](const baldr::GraphId& id, baldr::DirectedEdge& e) {
+    auto it = grade.find(id.value);
+    e.set_weighted_grade(it == grade.end() ? 6 : it->second);
+  });
+  return map;
+}
+
+rapidjson::Document route_json(const gurka::map& map,
+                               const std::vector<std::string>& waypoints,
+                               const std::unordered_map<std::string, std::string>& options) {
+  std::string json;
+  gurka::do_action(Options::route, map, waypoints, "auto", options, {}, &json);
+  rapidjson::Document doc;
+  doc.Parse(json.c_str());
+  EXPECT_FALSE(doc.HasParseError());
+  return doc;
+}
+
+void expect_at(const rapidjson::Value& point, const gurka::map& map, const std::string& node) {
+  EXPECT_NEAR(point[0].GetDouble(), map.nodes.at(node).lng(), 1e-5) << node;
+  EXPECT_NEAR(point[1].GetDouble(), map.nodes.at(node).lat(), 1e-5) << node;
+}
+
+const std::unordered_map<std::string, std::string> kWithStretches{{"/steep_grades", "1"}};
+
+} // namespace
+
+// Older callers see exactly the response they always did.
+TEST(AvoidSteepGradesStretches, AbsentUnlessRequested) {
+  const auto map = build_stretches("test/data/gurka_steep_stretches_absent", {{"A", "B", kSteepUp}});
+  for (const auto& options : std::vector<std::unordered_map<std::string, std::string>>{
+           {}, {{"/steep_grades", "0"}}}) {
+    const auto doc = route_json(map, {"A", "F"}, options);
+    ASSERT_TRUE(doc.HasMember("trip"));
+    EXPECT_FALSE(doc["trip"].HasMember("steep_grades"));
+  }
+}
+
+// AB and CD climb with a 300 m level bend between them: one 2.5 km climb from A to D. EF's
+// 700 m climb, 900 m further on, is too short to report on its own.
+TEST(AvoidSteepGradesStretches, NearbyPiecesJoinAndShortOnesDrop) {
+  const auto map = build_stretches("test/data/gurka_steep_stretches",
+                                   {{"A", "B", kSteepUp}, {"C", "D", kSteepUp}, {"E", "F", kSteepUp}});
+  const auto doc = route_json(map, {"A", "F"}, kWithStretches);
+  const auto& stretches = doc["trip"]["steep_grades"];
+  ASSERT_EQ(stretches.Size(), 1u);
+  const auto& s = stretches[0];
+  EXPECT_STREQ(s["direction"].GetString(), "up");
+  expect_at(s["begin"], map, "A");
+  expect_at(s["end"], map, "D");
+  EXPECT_NEAR(s["begin_m"].GetDouble(), 0.0, 1.0);
+  EXPECT_NEAR(s["length_m"].GetDouble(), 2500.0, 20.0);
+  EXPECT_NEAR(s["steep_m"].GetDouble(), 2200.0, 20.0);
+}
+
+// Driven the other way the same road is a descent, reported from where the driver meets it.
+TEST(AvoidSteepGradesStretches, DirectionFollowsTravel) {
+  const auto map = build_stretches("test/data/gurka_steep_stretches_reverse",
+                                   {{"A", "B", kSteepUp}, {"C", "D", kSteepUp}, {"E", "F", kSteepUp}});
+  const auto doc = route_json(map, {"F", "A"}, kWithStretches);
+  const auto& stretches = doc["trip"]["steep_grades"];
+  ASSERT_EQ(stretches.Size(), 1u);
+  const auto& s = stretches[0];
+  EXPECT_STREQ(s["direction"].GetString(), "down");
+  expect_at(s["begin"], map, "D");
+  expect_at(s["end"], map, "A");
+  EXPECT_NEAR(s["begin_m"].GetDouble(), 1600.0, 20.0);
+  EXPECT_NEAR(s["length_m"].GetDouble(), 2500.0, 20.0);
+}
+
+// A climb straight into a descent is two stretches, and a gap over 500 m splits a climb.
+TEST(AvoidSteepGradesStretches, DirectionChangesAndLongGapsSplit) {
+  const auto map = build_stretches(
+      "test/data/gurka_steep_stretches_split",
+      {{"A", "B", kSteepUp}, {"B", "C", kSteepUp}, {"C", "D", kSteepDown}, {"E", "F", kSteepUp}});
+  auto doc = route_json(map, {"A", "D"}, kWithStretches);
+  auto& stretches = doc["trip"]["steep_grades"];
+  ASSERT_EQ(stretches.Size(), 2u);
+  EXPECT_STREQ(stretches[0]["direction"].GetString(), "up");
+  expect_at(stretches[0]["end"], map, "C");
+  EXPECT_STREQ(stretches[1]["direction"].GetString(), "down");
+  expect_at(stretches[1]["begin"], map, "C");
+
+  // CD 1.1 km up, DE 900 m level, EF 700 m up: the gap closes CD's climb (reported) and EF's
+  // stands alone (dropped, under 1 km).
+  const auto split = build_stretches("test/data/gurka_steep_stretches_gap",
+                                     {{"C", "D", kSteepUp}, {"E", "F", kSteepUp}});
+  doc = route_json(split, {"A", "F"}, kWithStretches);
+  auto& only = doc["trip"]["steep_grades"];
+  ASSERT_EQ(only.Size(), 1u);
+  expect_at(only[0]["begin"], split, "C");
+  expect_at(only[0]["end"], split, "D");
+}
+
+// Gentle grades are not steep, and the list does not depend on the avoidance option.
+TEST(AvoidSteepGradesStretches, GentleRoadsListNothing) {
+  const auto map = build_stretches("test/data/gurka_steep_stretches_gentle",
+                                   {{"A", "B", kGentleUp}, {"B", "C", kGentleUp}, {"C", "D", kGentleUp}});
+  for (const auto& options : std::vector<std::unordered_map<std::string, std::string>>{
+           kWithStretches, {{"/steep_grades", "1"}, {kGradeAvoidance, "2"}}}) {
+    const auto doc = route_json(map, {"A", "F"}, options);
+    ASSERT_TRUE(doc["trip"].HasMember("steep_grades"));
+    EXPECT_EQ(doc["trip"]["steep_grades"].Size(), 0u);
   }
 }
