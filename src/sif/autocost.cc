@@ -181,11 +181,6 @@ public:
   }
 
   /**
-   * Does the costing method allow multiple passes (with relaxed hierarchy
-   * limits).
-   * @return  Returns true if the costing model allows multiple passes.
-   */
-  /**
    * Avoid Steep Grades refuses a shortcut that supersedes a steep edge: the shortcut's own
    * grade is averaged over its whole shape, so it would carry a fraction of the surcharge
    * its edges pay. The search walks those edges instead. Unflagged shortcuts (most of
@@ -195,6 +190,11 @@ public:
     return grade_avoidance_ <= 0.0f || !shortcut->hides_steep_grade();
   }
 
+  /**
+   * Does the costing method allow multiple passes (with relaxed hierarchy
+   * limits).
+   * @return  Returns true if the costing model allows multiple passes.
+   */
   virtual bool AllowMultiPass() const override {
     return true;
   }
