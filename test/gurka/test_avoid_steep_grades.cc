@@ -1,11 +1,15 @@
 #include "baldr/rapidjson_utils.h"
 #include "gurka.h"
 #include "mjolnir/elevationbuilder.h"
+#include "mjolnir/util.h"
 #include "sif/costfactory.h"
 #include "test.h"
 #include "worker.h"
 
 #include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
 
 using namespace valhalla;
 
@@ -549,5 +553,102 @@ TEST(AvoidSteepGradesStretches, GentleRoadsListNothing) {
     const auto doc = route_json(map, {"A", "F"}, options);
     ASSERT_TRUE(doc["trip"].HasMember("steep_grades"));
     EXPECT_EQ(doc["trip"]["steep_grades"].Size(), 0u);
+  }
+}
+
+// Bridges and tunnels are never steep, however the ground under them climbs. The tile build's
+// elevation stage reads a bridge or tunnel's grade from its two ends and clamps it to +/-3 %
+// (weighted grade 4-8; src/mjolnir/elevationbuilder.cc). That clamp is upstream code this
+// option leans on: without it the DEM would read a tunnel as the climb over the mountain above
+// it, and Avoid Steep Grades would steer drivers off the Eisenhower Tunnel and onto the pass.
+// So this runs the real elevation stage over a synthetic SRTM tile instead of setting grades.
+namespace {
+
+// N40W077 rising steadily east: 8450 m per degree of longitude, about 10 % at latitude 40.6
+// (a degree of longitude is ~84.5 km there). Height depends on longitude only, so the
+// tile's row order does not matter.
+void write_east_rising_tile(const std::string& dir) {
+  std::vector<int16_t> tile(3601 * 3601);
+  for (size_t i = 0; i < 3601; ++i) {
+    for (size_t j = 0; j < 3601; ++j) {
+      const auto height = static_cast<int16_t>(std::lround(8450.0 * j / 3600.0));
+      tile[i * 3601 + j] = static_cast<int16_t>(((height & 0xFF) << 8) | ((height >> 8) & 0xFF));
+    }
+  }
+  std::ofstream file(dir + "/N40W077.hgt", std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char*>(tile.data()), sizeof(int16_t) * tile.size());
+  ASSERT_TRUE(file.good());
+}
+
+// Three parallel roads running east up the slope, about 1.7 km long and 200 m apart: an
+// open road, a tunnel and a bridge. gurka's grid converts east-west metres at the equator's
+// scale, so at this latitude 2.2 km of grid is ~1.7 km of road: over the 1 km a stretch needs
+// before it is reported.
+gurka::map build_on_slope(const std::string& dir) {
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  write_east_rising_tile(dir);
+
+  const std::string ascii = R"(
+    A----------B
+    C----------D
+    E----------F
+  )";
+  const gurka::ways ways = {
+      {"AB", {{"highway", "primary"}, {"name", "Open Road"}}},
+      {"CD", {{"highway", "primary"}, {"name", "Tunnel"}, {"tunnel", "yes"}, {"layer", "-1"}}},
+      {"EF", {{"highway", "primary"}, {"name", "Bridge"}, {"bridge", "yes"}, {"layer", "1"}}},
+  };
+  const auto layout = gurka::detail::map_to_coordinates(ascii, 200, {-76.6, 40.6});
+  const auto pbf = dir + "/map.pbf";
+  gurka::detail::build_pbf(layout, ways, {}, {}, pbf);
+
+  gurka::map map;
+  map.nodes = layout;
+  map.config = test::make_config(dir, {});
+  map.config.put("mjolnir.tile_dir", dir + "/tiles");
+  map.config.put("additional_data.elevation", dir);
+  mjolnir::build_tile_set(map.config, {pbf}, mjolnir::BuildStage::kInitialize,
+                          mjolnir::BuildStage::kValidate);
+  return map;
+}
+
+} // namespace
+
+TEST(AvoidSteepGradesStructures, TunnelsAndBridgesAreNeverSteep) {
+  const auto map = build_on_slope("test/data/gurka_steep_structures");
+  auto reader = test::make_clean_graphreader(map.config.get_child("mjolnir"));
+  auto grade = [&](const std::string& from, const std::string& to) {
+    const auto* edge = std::get<1>(gurka::findEdgeByNodes(*reader, map.nodes, from, to));
+    EXPECT_NE(edge, nullptr) << from << to;
+    return edge ? edge->weighted_grade() : baldr::kFlatGradeBin;
+  };
+
+  // The open road reads the slope: steep up going east, steep down going west. Without this
+  // the assertions below would pass on a map with no elevation at all.
+  EXPECT_TRUE(baldr::is_steep_grade_bin(grade("A", "B")));
+  EXPECT_GT(grade("A", "B"), baldr::kFlatGradeBin);
+  EXPECT_TRUE(baldr::is_steep_grade_bin(grade("B", "A")));
+  EXPECT_LT(grade("B", "A"), baldr::kFlatGradeBin);
+
+  // The tunnel and the bridge climb the same slope, held to the clamp: still graded (so the
+  // elevation reached them), never steep.
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+           {"C", "D"}, {"D", "C"}, {"E", "F"}, {"F", "E"}}) {
+    const auto bin = grade(from, to);
+    EXPECT_FALSE(baldr::is_steep_grade_bin(bin)) << from << to << " bin " << bin;
+    EXPECT_NE(bin, baldr::kFlatGradeBin) << from << to << " read flat: no elevation?";
+  }
+
+  // And the warning pins agree: the open road is a reported climb, the tunnel and the bridge
+  // list nothing.
+  const auto open = route_json(map, {"A", "B"}, kWithStretches);
+  ASSERT_EQ(open["trip"]["steep_grades"].Size(), 1u)
+      << "open road " << open["trip"]["summary"]["length"].GetDouble() << " km";
+  EXPECT_STREQ(open["trip"]["steep_grades"][0]["direction"].GetString(), "up");
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"C", "D"},
+                                                                                 {"E", "F"}}) {
+    const auto doc = route_json(map, {from, to}, kWithStretches);
+    EXPECT_EQ(doc["trip"]["steep_grades"].Size(), 0u) << from << to;
   }
 }
